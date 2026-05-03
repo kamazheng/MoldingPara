@@ -1,0 +1,510 @@
+@page "/spc"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.SignalR.Client
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@using Microsoft.AspNetCore.Components.Rendering
+@inject MachineRegistry Registry
+@inject CycleStore CycleStore
+@inject NavigationManager NavManager
+@implements IAsyncDisposable
+
+<PageTitle>SPC统计分析</PageTitle>
+<h4>SPC 统计过程控制</h4>
+
+<div class="row mb-3">
+    <div class="col-md-3">
+        <select class="form-select" @onchange="OnMachineChanged">
+            @foreach (var m in Machines)
+            {
+                <option value="@m.MachineId" selected="@(m.MachineId == SelectedMachineId)">@m.MachineId</option>
+            }
+        </select>
+    </div>
+    <div class="col-md-3">
+        <select class="form-select" @onchange="OnParamChanged">
+            <option value="InjectionPressure">注射压力 (bar)</option>
+            <option value="CushionMm">残量 (mm)</option>
+            <option value="CycleTime">循环时间 (s)</option>
+            <option value="PackingPressure">保压压力 (bar)</option>
+            <option value="NozzleTemp">喷嘴温度 (°C)</option>
+        </select>
+    </div>
+    <!-- Spec limits (LSL / USL) — required for meaningful Cp/Cpk -->
+    <div class="col-md-4">
+        <div class="input-group input-group-sm">
+            <span class="input-group-text">LSL</span>
+            <input type="number" class="form-control" @bind="CurrentLsl" @bind:event="oninput" step="any" placeholder="规格下限"/>
+            <span class="input-group-text">USL</span>
+            <input type="number" class="form-control" @bind="CurrentUsl" @bind:event="oninput" step="any" placeholder="规格上限"/>
+        </div>
+    </div>
+    <div class="col-md-2 d-flex align-items-center">
+        <span class="badge bg-@(IsConnected ? "success" : "secondary") me-2">@(IsConnected ? "实时" : "离线")</span>
+        <small class="text-muted">n=@DataPoints.Count</small>
+    </div>
+</div>
+
+@if (DataPoints.Count >= 3)
+{
+    <!-- Capability Indices Card -->
+    <div class="row g-3 mb-4">
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold text-@(GetCpkColor(Cpk))">@Cpk.ToString("F2")</div>
+                    <small class="text-muted">Cpk</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold">@Cp.ToString("F2")</div>
+                    <small class="text-muted">Cp</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold">@Mean.ToString("F2")</div>
+                    <small class="text-muted">均值 X̄</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold">@StdDev.ToString("F2")</div>
+                    <small class="text-muted">标准差 σ</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold text-danger">@Ucl.ToString("F1")</div>
+                    <small class="text-muted">UCL</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-4 fw-bold text-danger">@Lcl.ToString("F1")</div>
+                    <small class="text-muted">LCL</small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- I Chart (Individual Values) -->
+    <div class="card mb-3">
+        <div class="card-header">I图 (单值图) - @GetParamLabel(SelectedParam)</div>
+        <div class="card-body p-2">
+            @RenderIChart()
+        </div>
+    </div>
+
+    <!-- MR Chart (Moving Range) -->
+    <div class="card mb-3">
+        <div class="card-header">MR图 (移动极差图)</div>
+        <div class="card-body p-2">
+            @RenderMrChart()
+        </div>
+    </div>
+
+    <!-- EWMA Chart (Early drift detection) -->
+    <div class="card mb-3">
+        <div class="card-header">EWMA图 (指数加权移动平均 — 早期漂移检测, λ=0.2)</div>
+        <div class="card-body p-2">
+            @RenderEwmaChart()
+        </div>
+    </div>
+}
+else
+{
+    <div class="alert alert-info">
+        <strong>暂无足够数据</strong> — 需要至少3个模次的数据才能显示SPC图表。
+        请确保注塑机模拟器正在运行。
+    </div>
+}
+
+<!-- SPC Summary Table for all machines -->
+<div class="card mt-4">
+    <div class="card-header">各机台注射压力 SPC 概览</div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <thead>
+                <tr>
+                    <th>机台</th>
+                    <th>样本数</th>
+                    <th>均值</th>
+                    <th>标准差</th>
+                    <th>UCL</th>
+                    <th>LCL</th>
+                    <th>Cpk</th>
+                    <th>状态</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in SummaryRows)
+                {
+                    <tr>
+                        <td><a href="machine/@row.MachineId">@row.MachineId</a></td>
+                        <td>@row.Count</td>
+                        <td>@row.Mean.ToString("F1")</td>
+                        <td>@row.Std.ToString("F2")</td>
+                        <td class="text-danger">@row.Ucl.ToString("F1")</td>
+                        <td class="text-danger">@row.Lcl.ToString("F1")</td>
+                        <td class="fw-bold text-@GetCpkColor(row.Cpk)">@row.Cpk.ToString("F2")</td>
+                        <td>
+                            <span class="badge bg-@GetCpkColor(row.Cpk)">
+                                @(row.Cpk >= 1.33 ? "优" : row.Cpk >= 1.0 ? "合格" : "不合格")
+                            </span>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private List<MachineStatusDto> Machines = new();
+    private string SelectedMachineId = "";
+    private string SelectedParam = "InjectionPressure";
+    private List<double> DataPoints = new();
+    private List<double> MrPoints = new();
+    private double Mean, StdDev, Ucl, Lcl, MrBar, MrUcl, Cp, Cpk;
+    private double[] EwmaValues = Array.Empty<double>();
+    private double EwmaUcl, EwmaLcl;
+    private HubConnection? _hubConnection;
+    private bool IsConnected => _hubConnection?.State == HubConnectionState.Connected;
+
+    // Per-parameter spec limits (user-configurable; defaults based on ABS injection molding)
+    private readonly Dictionary<string, (double Lsl, double Usl)> _specDefaults = new()
+    {
+        ["InjectionPressure"] = (680, 920),
+        ["CushionMm"]         = (3.0, 8.0),
+        ["CycleTime"]         = (12.0, 20.0),
+        ["PackingPressure"]   = (480, 720),
+        ["NozzleTemp"]        = (238, 258),
+    };
+    private Dictionary<string, (double Lsl, double Usl)> _specLimits = new();
+
+    private double CurrentLsl
+    {
+        get => _specLimits.TryGetValue(SelectedParam, out var s) ? s.Lsl : _specDefaults.GetValueOrDefault(SelectedParam, (0, 0)).Lsl;
+        set { _specLimits[SelectedParam] = (value, CurrentUsl); ComputeStats(); }
+    }
+    private double CurrentUsl
+    {
+        get => _specLimits.TryGetValue(SelectedParam, out var s) ? s.Usl : _specDefaults.GetValueOrDefault(SelectedParam, (0, 0)).Usl;
+        set { _specLimits[SelectedParam] = (CurrentLsl, value); ComputeStats(); }
+    }
+
+    private (double Lsl, double Usl) GetSpecLimits()
+    {
+        if (_specLimits.TryGetValue(SelectedParam, out var custom)) return custom;
+        if (_specDefaults.TryGetValue(SelectedParam, out var def)) return def;
+        // Fallback: ±10% of mean
+        return (Mean * 0.90, Mean * 1.10);
+    }
+
+    private record SummaryRow(string MachineId, int Count, double Mean, double Std, double Ucl, double Lcl, double Cpk);
+    private List<SummaryRow> SummaryRows = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Machines = Registry.GetAll();
+        SelectedMachineId = Machines.FirstOrDefault()?.MachineId ?? "";
+        RefreshData();
+        RefreshSummary();
+
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(NavManager.ToAbsoluteUri("/machinehub"))
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<CycleDto>("OnCycleCompleted", cycle =>
+        {
+            if (cycle.MachineId == SelectedMachineId)
+            {
+                RefreshData();
+                RefreshSummary();
+                InvokeAsync(StateHasChanged);
+            }
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            await _hubConnection.SendAsync("SubscribeToPlantOverview");
+        }
+        catch { }
+    }
+
+    private void OnMachineChanged(ChangeEventArgs e)
+    {
+        SelectedMachineId = e.Value?.ToString() ?? "";
+        RefreshData();
+    }
+
+    private void OnParamChanged(ChangeEventArgs e)
+    {
+        SelectedParam = e.Value?.ToString() ?? "InjectionPressure";
+        RefreshData();
+    }
+
+    private void RefreshData()
+    {
+        var cycles = CycleStore.GetRecentCycles(SelectedMachineId, 100);
+        DataPoints = cycles.Select(c => ExtractParam(c, SelectedParam)).Where(v => v > 0).ToList();
+        DataPoints.Reverse(); // oldest first for chart
+        ComputeStats();
+    }
+
+    private void RefreshSummary()
+    {
+        SummaryRows = Machines.Select(m =>
+        {
+            var cycles = CycleStore.GetRecentCycles(m.MachineId, 50);
+            var pts = cycles.Select(c => c.InjectionPressureBar).Where(v => v > 0).ToList();
+            if (pts.Count < 3) return new SummaryRow(m.MachineId, pts.Count, 0, 0, 0, 0, 0);
+            double mean = pts.Average();
+            double std = Math.Sqrt(pts.Sum(v => Math.Pow(v - mean, 2)) / (pts.Count - 1));
+            double ucl = mean + 3 * std;
+            double lcl = Math.Max(0, mean - 3 * std);
+            // Use recipe-default spec limits for injection pressure
+            var (lsl, usl) = _specLimits.TryGetValue("InjectionPressure", out var custom)
+                ? custom
+                : _specDefaults["InjectionPressure"];
+            double cpk = std > 0 ? Math.Min((usl - mean) / (3 * std), (mean - lsl) / (3 * std)) : 99;
+            return new SummaryRow(m.MachineId, pts.Count, mean, std, ucl, lcl, cpk);
+        }).ToList();
+    }
+
+    private void ComputeStats()
+    {
+        if (DataPoints.Count < 2) { Mean = StdDev = Ucl = Lcl = Cp = Cpk = 0; return; }
+        Mean = DataPoints.Average();
+        StdDev = Math.Sqrt(DataPoints.Sum(v => Math.Pow(v - Mean, 2)) / (DataPoints.Count - 1));
+        MrPoints = Enumerable.Range(1, DataPoints.Count - 1)
+            .Select(i => Math.Abs(DataPoints[i] - DataPoints[i - 1])).ToList();
+        MrBar = MrPoints.Average();
+        double sigma = MrBar / 1.128; // d2 for n=2
+        Ucl = Mean + 3 * sigma;
+        Lcl = Math.Max(0, Mean - 3 * sigma);
+        MrUcl = 3.267 * MrBar; // D4 for n=2
+        var (lsl, usl) = GetSpecLimits();
+        Cp  = sigma > 0 ? (usl - lsl) / (6 * sigma) : 99;
+        Cpk = sigma > 0 ? Math.Min((usl - Mean) / (3 * sigma), (Mean - lsl) / (3 * sigma)) : 99;
+
+        // EWMA for early drift detection (λ=0.2, L=3.0, using within-group σ)
+        if (DataPoints.Count >= 2)
+        {
+            const double lambda = 0.2, L = 3.0;
+            EwmaValues = new double[DataPoints.Count];
+            EwmaValues[0] = Mean;
+            for (int i = 1; i < DataPoints.Count; i++)
+                EwmaValues[i] = lambda * DataPoints[i] + (1 - lambda) * EwmaValues[i - 1];
+            // Use MR-based sigma (within-group), not overall σ, for tighter drift detection
+            double sigmaWithin = MrBar / 1.128; // d2 for n=2
+            double ewmaSigma = sigmaWithin * Math.Sqrt(lambda / (2.0 - lambda));
+            EwmaUcl = Mean + L * ewmaSigma;
+            EwmaLcl = Mean - L * ewmaSigma;
+        }
+    }
+
+    private RenderFragment RenderIChart() => builder =>
+    {
+        if (DataPoints.Count < 2) return;
+        int width = 700, height = 180;
+        double minV = Math.Min(Lcl * 0.98, DataPoints.Min()) * 0.98;
+        double maxV = Math.Max(Ucl * 1.02, DataPoints.Max()) * 1.02;
+        double range = maxV - minV;
+        if (range < 0.001) range = 1;
+
+        double ToY(double v) => height - 10 - ((v - minV) / range) * (height - 20);
+        double ToX(int i) => 40 + i * (double)(width - 50) / Math.Max(DataPoints.Count - 1, 1);
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "width", "100%");
+        builder.AddAttribute(2, "height", height);
+        builder.AddAttribute(3, "viewBox", $"0 0 {width} {height}");
+        builder.AddAttribute(4, "style", "background:#fff;");
+
+        // UCL line
+        AddSvgLine(builder, 5, 40, ToY(Ucl), width, ToY(Ucl), "#dc3545", "1", "4 2");
+        AddSvgText(builder, 6, 2, ToY(Ucl) + 4, $"UCL={Ucl:F1}", "#dc3545", "9");
+        // Mean line
+        AddSvgLine(builder, 7, 40, ToY(Mean), width, ToY(Mean), "#0d6efd", "1.5");
+        AddSvgText(builder, 8, 2, ToY(Mean) + 4, $"X̄={Mean:F1}", "#0d6efd", "9");
+        // LCL line
+        AddSvgLine(builder, 9, 40, ToY(Lcl), width, ToY(Lcl), "#dc3545", "1", "4 2");
+        AddSvgText(builder, 10, 2, ToY(Lcl) + 4, $"LCL={Lcl:F1}", "#dc3545", "9");
+
+        // Data polyline
+        var pts = string.Join(" ", DataPoints.Select((v, i) => $"{ToX(i):F1},{ToY(v):F1}"));
+        builder.OpenElement(11, "polyline");
+        builder.AddAttribute(12, "points", pts);
+        builder.AddAttribute(13, "fill", "none");
+        builder.AddAttribute(14, "stroke", "#198754");
+        builder.AddAttribute(15, "stroke-width", "1.5");
+        builder.CloseElement();
+
+        // Dots - color red if out of control
+        int seq = 20;
+        for (int i = 0; i < DataPoints.Count; i++)
+        {
+            bool ooc = DataPoints[i] > Ucl || DataPoints[i] < Lcl;
+            builder.OpenElement(seq++, "circle");
+            builder.AddAttribute(seq++, "cx", $"{ToX(i):F1}");
+            builder.AddAttribute(seq++, "cy", $"{ToY(DataPoints[i]):F1}");
+            builder.AddAttribute(seq++, "r", "3");
+            builder.AddAttribute(seq++, "fill", ooc ? "#dc3545" : "#198754");
+            builder.CloseElement();
+        }
+
+        builder.CloseElement(); // svg
+    };
+
+    private RenderFragment RenderMrChart() => builder =>
+    {
+        if (MrPoints.Count < 1) return;
+        int width = 700, height = 120;
+        double maxV = Math.Max(MrUcl * 1.05, MrPoints.Max() * 1.05);
+
+        double ToY(double v) => height - 10 - (v / maxV) * (height - 20);
+        double ToX(int i) => 40 + i * (double)(width - 50) / Math.Max(MrPoints.Count - 1, 1);
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "width", "100%");
+        builder.AddAttribute(2, "height", height);
+        builder.AddAttribute(3, "viewBox", $"0 0 {width} {height}");
+        builder.AddAttribute(4, "style", "background:#fff;");
+
+        AddSvgLine(builder, 5, 40, ToY(MrUcl), width, ToY(MrUcl), "#dc3545", "1", "4 2");
+        AddSvgText(builder, 6, 2, ToY(MrUcl) + 4, $"UCL={MrUcl:F1}", "#dc3545", "9");
+        AddSvgLine(builder, 7, 40, ToY(MrBar), width, ToY(MrBar), "#0d6efd", "1.5");
+        AddSvgText(builder, 8, 2, ToY(MrBar) + 4, $"MR̄={MrBar:F1}", "#0d6efd", "9");
+
+        var pts = string.Join(" ", MrPoints.Select((v, i) => $"{ToX(i):F1},{ToY(v):F1}"));
+        builder.OpenElement(11, "polyline");
+        builder.AddAttribute(12, "points", pts);
+        builder.AddAttribute(13, "fill", "none");
+        builder.AddAttribute(14, "stroke", "#fd7e14");
+        builder.AddAttribute(15, "stroke-width", "1.5");
+        builder.CloseElement();
+
+        int seq = 20;
+        for (int i = 0; i < MrPoints.Count; i++)
+        {
+            bool ooc = MrPoints[i] > MrUcl;
+            builder.OpenElement(seq++, "circle");
+            builder.AddAttribute(seq++, "cx", $"{ToX(i):F1}");
+            builder.AddAttribute(seq++, "cy", $"{ToY(MrPoints[i]):F1}");
+            builder.AddAttribute(seq++, "r", "3");
+            builder.AddAttribute(seq++, "fill", ooc ? "#dc3545" : "#fd7e14");
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    };
+
+    private static void AddSvgLine(RenderTreeBuilder b, int seq, double x1, double y1, double x2, double y2, string color, string strokeWidth = "1", string? dash = null)
+    {
+        b.OpenElement(seq, "line");
+        b.AddAttribute(seq + 1, "x1", $"{x1:F1}"); b.AddAttribute(seq + 2, "y1", $"{y1:F1}");
+        b.AddAttribute(seq + 3, "x2", $"{x2:F1}"); b.AddAttribute(seq + 4, "y2", $"{y2:F1}");
+        b.AddAttribute(seq + 5, "stroke", color); b.AddAttribute(seq + 6, "stroke-width", strokeWidth);
+        if (dash != null) b.AddAttribute(seq + 7, "stroke-dasharray", dash);
+        b.CloseElement();
+    }
+
+    private static void AddSvgText(RenderTreeBuilder b, int seq, double x, double y, string text, string color, string fontSize = "10")
+    {
+        b.OpenElement(seq, "text");
+        b.AddAttribute(seq + 1, "x", $"{x:F1}"); b.AddAttribute(seq + 2, "y", $"{y:F1}");
+        b.AddAttribute(seq + 3, "font-size", fontSize); b.AddAttribute(seq + 4, "fill", color);
+        b.AddContent(seq + 5, text);
+        b.CloseElement();
+    }
+
+    private RenderFragment RenderEwmaChart() => builder =>
+    {
+        if (EwmaValues.Length < 2) return;
+        int width = 700, height = 180;
+        double minV = Math.Min(EwmaLcl * 0.98, EwmaValues.Min()) * 0.98;
+        double maxV = Math.Max(EwmaUcl * 1.02, EwmaValues.Max()) * 1.02;
+        double range = maxV - minV;
+        if (range < 0.001) range = 1;
+
+        double ToY(double v) => height - 10 - ((v - minV) / range) * (height - 20);
+        double ToX(int i) => 40 + i * (double)(width - 50) / Math.Max(EwmaValues.Length - 1, 1);
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "width", "100%");
+        builder.AddAttribute(2, "height", height);
+        builder.AddAttribute(3, "viewBox", $"0 0 {width} {height}");
+        builder.AddAttribute(4, "style", "background:#fff;");
+
+        AddSvgLine(builder, 5, 40, ToY(EwmaUcl), width, ToY(EwmaUcl), "#dc3545", "1", "4 2");
+        AddSvgText(builder, 6, 2, ToY(EwmaUcl) + 4, $"UCL={EwmaUcl:F1}", "#dc3545", "9");
+        AddSvgLine(builder, 7, 40, ToY(Mean), width, ToY(Mean), "#0d6efd", "1.5");
+        AddSvgText(builder, 8, 2, ToY(Mean) + 4, $"CL={Mean:F1}", "#0d6efd", "9");
+        AddSvgLine(builder, 9, 40, ToY(EwmaLcl), width, ToY(EwmaLcl), "#dc3545", "1", "4 2");
+        AddSvgText(builder, 10, 2, ToY(EwmaLcl) + 4, $"LCL={EwmaLcl:F1}", "#dc3545", "9");
+
+        var pts = string.Join(" ", EwmaValues.Select((v, i) => $"{ToX(i):F1},{ToY(v):F1}"));
+        builder.OpenElement(11, "polyline");
+        builder.AddAttribute(12, "points", pts);
+        builder.AddAttribute(13, "fill", "none");
+        builder.AddAttribute(14, "stroke", "#6f42c1");
+        builder.AddAttribute(15, "stroke-width", "2");
+        builder.CloseElement();
+
+        int seq = 20;
+        for (int i = 0; i < EwmaValues.Length; i++)
+        {
+            bool ooc = EwmaValues[i] > EwmaUcl || EwmaValues[i] < EwmaLcl;
+            builder.OpenElement(seq++, "circle");
+            builder.AddAttribute(seq++, "cx", $"{ToX(i):F1}");
+            builder.AddAttribute(seq++, "cy", $"{ToY(EwmaValues[i]):F1}");
+            builder.AddAttribute(seq++, "r", "3");
+            builder.AddAttribute(seq++, "fill", ooc ? "#dc3545" : "#6f42c1");
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    };
+
+    private static double ExtractParam(CycleDto c, string param) => param switch
+    {
+        "InjectionPressure" => c.InjectionPressureBar,
+        "CushionMm" => c.CushionMm,
+        "CycleTime" => c.CycleTimeSeconds,
+        "PackingPressure" => c.PackingPressureBar,
+        "NozzleTemp" => c.NozzleTempDegC,
+        _ => c.InjectionPressureBar
+    };
+
+    private static string GetParamLabel(string param) => param switch
+    {
+        "InjectionPressure" => "注射压力 (bar)",
+        "CushionMm" => "残量 (mm)",
+        "CycleTime" => "循环时间 (s)",
+        "PackingPressure" => "保压压力 (bar)",
+        "NozzleTemp" => "喷嘴温度 (°C)",
+        _ => param
+    };
+
+    private static string GetCpkColor(double cpk) => cpk >= 1.33 ? "success" : cpk >= 1.0 ? "warning" : "danger";
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection != null) await _hubConnection.DisposeAsync();
+    }
+}

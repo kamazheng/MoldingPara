@@ -1,0 +1,190 @@
+@page "/scatter"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.SignalR.Client
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@inject MachineRegistry Registry
+@inject CycleStore CycleStore
+@inject NavigationManager NavManager
+@implements IAsyncDisposable
+
+<PageTitle>过程窗口散布图</PageTitle>
+<h4>过程窗口散布图 — 填充时间 × 峰值压力</h4>
+<p class="text-muted small">
+    X轴: 型腔1填充时间 (ms)　Y轴: 型腔1峰值压力 (Bar)
+    <span class="badge bg-success">●</span> 合格
+    <span class="badge bg-warning text-dark ms-1">●</span> 疑似
+    <span class="badge bg-danger ms-1">●</span> 废品
+</p>
+
+<div class="row mb-3">
+    <div class="col-md-4">
+        <select class="form-select" @onchange="OnMachineChanged">
+            @foreach (var m in Machines)
+            {
+                <option value="@m.MachineId" selected="@(m.MachineId == SelectedMachineId)">@m.MachineId</option>
+            }
+        </select>
+    </div>
+    <div class="col-md-4 d-flex align-items-center gap-2">
+        <span class="badge bg-@(IsConnected ? "success" : "secondary")">@(IsConnected ? "实时更新" : "离线")</span>
+        <small class="text-muted">共 @Points.Count 点 (最近100周期)</small>
+    </div>
+    @if (GoodWindow != null)
+    {
+        <div class="col-md-4">
+            <small class="text-muted">
+                合格区间 — 填充: @GoodWindow.FillMin:F1–@GoodWindow.FillMax:F1 ms
+                &nbsp;|&nbsp; 峰压: @GoodWindow.PressMin:F0–@GoodWindow.PressMax:F0 Bar
+            </small>
+        </div>
+    }
+</div>
+
+<div class="card">
+    <div class="card-body p-2">
+        @((MarkupString)BuildScatterSvg())
+    </div>
+</div>
+
+@code {
+    private record ScatterPoint(double FillTimeMs, double PeakPressureBar, string Quality);
+    private record ProcessWindow(double FillMin, double FillMax, double PressMin, double PressMax);
+
+    private List<MachineStatusDto> Machines = new();
+    private string SelectedMachineId = "";
+    private List<ScatterPoint> Points = new();
+    private ProcessWindow? GoodWindow;
+    private HubConnection? _hubConnection;
+    private bool IsConnected => _hubConnection?.State == HubConnectionState.Connected;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Machines = Registry.GetAll();
+        SelectedMachineId = Machines.FirstOrDefault()?.MachineId ?? "";
+        RefreshData();
+
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(NavManager.ToAbsoluteUri("/machinehub"))
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<CycleDto>("OnCycleCompleted", cycle =>
+        {
+            if (cycle.MachineId == SelectedMachineId)
+            {
+                RefreshData();
+                InvokeAsync(StateHasChanged);
+            }
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            await _hubConnection.SendAsync("SubscribeToPlantOverview");
+        }
+        catch { }
+    }
+
+    private void OnMachineChanged(ChangeEventArgs e)
+    {
+        SelectedMachineId = e.Value?.ToString() ?? "";
+        RefreshData();
+    }
+
+    private void RefreshData()
+    {
+        var cycles = CycleStore.GetRecentCycles(SelectedMachineId, 100);
+        Points = cycles
+            .Where(c => c.CavityFeatures.Count > 0)
+            .Select(c => new ScatterPoint(
+                c.CavityFeatures[0].FillTimeMs,
+                c.CavityFeatures[0].PeakPressureBar,
+                c.QualityResult))
+            .Where(p => p.FillTimeMs > 0 && p.PeakPressureBar > 0)
+            .ToList();
+
+        // Compute good-part process window (bounding box of Good points + 5% margin)
+        var good = Points.Where(p => p.Quality == "Good").ToList();
+        if (good.Count >= 3)
+        {
+            double fMin = good.Min(p => p.FillTimeMs),   fMax = good.Max(p => p.FillTimeMs);
+            double pMin = good.Min(p => p.PeakPressureBar), pMax = good.Max(p => p.PeakPressureBar);
+            double fm = (fMax - fMin) * 0.05, pm = (pMax - pMin) * 0.05;
+            GoodWindow = new ProcessWindow(fMin - fm, fMax + fm, pMin - pm, pMax + pm);
+        }
+        else GoodWindow = null;
+    }
+
+    private string BuildScatterSvg()
+    {
+        if (Points.Count == 0)
+            return "<div class='text-center text-muted py-5'>暂无数据 — 等待模次完成...</div>";
+
+        const int W = 800, H = 420, lm = 55, bm = 40, tm = 15;
+        int cW = W - lm - 10, cH = H - bm - tm;
+
+        double xMin = Points.Min(p => p.FillTimeMs)     * 0.95;
+        double xMax = Points.Max(p => p.FillTimeMs)     * 1.05;
+        double yMin = Points.Min(p => p.PeakPressureBar) * 0.95;
+        double yMax = Points.Max(p => p.PeakPressureBar) * 1.05;
+        if (xMax - xMin < 1) { xMin -= 0.5; xMax += 0.5; }
+        if (yMax - yMin < 1) { yMin -= 0.5; yMax += 0.5; }
+
+        double ToSvgX(double v) => lm + (v - xMin) / (xMax - xMin) * cW;
+        double ToSvgY(double v) => tm + cH - (v - yMin) / (yMax - yMin) * cH;
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"<svg width=\"100%\" height=\"{H}\" viewBox=\"0 0 {W} {H}\" style=\"background:#1a1a2e;font-family:sans-serif\">");
+
+        // Grid lines
+        for (int i = 0; i <= 5; i++)
+        {
+            double gx = lm + i * cW / 5.0;
+            double gy = tm + i * cH / 5.0;
+            sb.Append($"<line x1=\"{gx:F0}\" y1=\"{tm}\" x2=\"{gx:F0}\" y2=\"{tm + cH}\" stroke=\"#333\" stroke-width=\"1\"/>");
+            sb.Append($"<line x1=\"{lm}\" y1=\"{gy:F0}\" x2=\"{lm + cW}\" y2=\"{gy:F0}\" stroke=\"#333\" stroke-width=\"1\"/>");
+            double xVal = xMin + i * (xMax - xMin) / 5.0;
+            double yVal = yMax - i * (yMax - yMin) / 5.0;
+            sb.Append($"<text x=\"{gx:F0}\" y=\"{tm + cH + 16}\" text-anchor=\"middle\" font-size=\"10\" fill=\"#888\">{xVal:F0}</text>");
+            sb.Append($"<text x=\"{lm - 6}\" y=\"{gy + 4:F0}\" text-anchor=\"end\" font-size=\"10\" fill=\"#888\">{yVal:F0}</text>");
+        }
+
+        // Axes labels
+        sb.Append($"<text x=\"{lm + cW / 2}\" y=\"{H - 5}\" text-anchor=\"middle\" font-size=\"12\" fill=\"#aaa\">填充时间 (ms)</text>");
+        sb.Append($"<text x=\"14\" y=\"{tm + cH / 2}\" text-anchor=\"middle\" font-size=\"12\" fill=\"#aaa\" transform=\"rotate(-90,14,{tm + cH / 2})\">峰值压力 (Bar)</text>");
+
+        // Good-part process window rectangle
+        if (GoodWindow != null)
+        {
+            var gw = GoodWindow;
+            double rx = ToSvgX(gw.FillMin), ry = ToSvgY(gw.PressMax);
+            double rw = ToSvgX(gw.FillMax) - rx, rh = ToSvgY(gw.PressMin) - ry;
+            sb.Append($"<rect x=\"{rx:F1}\" y=\"{ry:F1}\" width=\"{rw:F1}\" height=\"{rh:F1}\" " +
+                      $"fill=\"none\" stroke=\"#27AE60\" stroke-width=\"2\" stroke-dasharray=\"6 3\" opacity=\"0.8\"/>");
+            sb.Append($"<text x=\"{rx + 4:F1}\" y=\"{ry + 14:F1}\" font-size=\"10\" fill=\"#27AE60\">合格区</text>");
+        }
+
+        // Scatter points (oldest first so newest renders on top)
+        foreach (var p in Points.AsEnumerable().Reverse())
+        {
+            string color = p.Quality switch
+            {
+                "Good"    => "#27AE60",
+                "Suspect" => "#F39C12",
+                "Scrap"   => "#E74C3C",
+                _         => "#7F8C8D"
+            };
+            double cx = ToSvgX(p.FillTimeMs), cy = ToSvgY(p.PeakPressureBar);
+            sb.Append($"<circle cx=\"{cx:F1}\" cy=\"{cy:F1}\" r=\"5\" fill=\"{color}\" opacity=\"0.85\"/>");
+        }
+
+        sb.Append("</svg>");
+        return sb.ToString();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection != null) await _hubConnection.DisposeAsync();
+    }
+}

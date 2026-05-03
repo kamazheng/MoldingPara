@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # MQTT Broker (production - replace embedded broker)
+  mqtt-broker:
+    image: emqx/emqx:5.8
+    container_name: molding-mqtt
+    ports:
+      - "1883:1883"    # MQTT
+      - "8083:8083"    # MQTT over WebSocket
+      - "18083:18083"  # EMQX Dashboard
+    environment:
+      - EMQX_DASHBOARD__DEFAULT_USERNAME=admin
+      - EMQX_DASHBOARD__DEFAULT_PASSWORD=MoldingPara@2024
+    volumes:
+      - mqtt-data:/opt/emqx/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "emqx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Central monitoring server (Blazor + API)
+  molding-server:
+    build:
+      context: .
+      dockerfile: src/MoldingPara.Server/Dockerfile
+    container_name: molding-server
+    ports:
+      - "8080:8080"
+      - "8443:443"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - Mqtt__UseEmbeddedBroker=false
+      - Mqtt__BrokerHost=mqtt-broker
+      - Mqtt__BrokerPort=1883
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Hardware simulator (for development/testing)
+  molding-simulator:
+    build:
+      context: .
+      dockerfile: src/MoldingPara.Simulator/Dockerfile
+    container_name: molding-simulator
+    environment:
+      - Simulator__MqttBrokerHost=mqtt-broker
+      - Simulator__MqttBrokerPort=1883
+      - Simulator__MachineCount=10
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - simulation  # Only starts with --profile simulation
+
+  # Edge agent (one per machine cluster)
+  molding-edge-agent:
+    build:
+      context: .
+      dockerfile: src/MoldingPara.EdgeAgent/Dockerfile
+    container_name: molding-edge-agent
+    environment:
+      - EdgeAgent__AgentId=EDGE-001
+      - EdgeAgent__MqttBrokerHost=mqtt-broker
+      - EdgeAgent__MqttBrokerPort=1883
+      - EdgeAgent__AssignedMachines__0=IMM-001
+      - EdgeAgent__AssignedMachines__1=IMM-002
+      - EdgeAgent__AssignedMachines__2=IMM-003
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - edge
+
+volumes:
+  mqtt-data:
+
+networks:
+  default:
+    name: molding-network

@@ -1,0 +1,244 @@
+@page "/alarms"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.SignalR.Client
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@inject MachineRegistry Registry
+@inject NavigationManager NavManager
+@implements IAsyncDisposable
+
+<PageTitle>报警管理</PageTitle>
+<h4>报警管理</h4>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-3">
+        <div class="card text-center border-danger">
+            <div class="card-body py-2">
+                <div class="fs-3 fw-bold text-danger">@SpcAlarms.Count(a => !a.Acknowledged)</div>
+                <small>未确认SPC报警</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center border-warning">
+            <div class="card-body py-2">
+                <div class="fs-3 fw-bold text-warning">@QualityAlarms.Count(a => !a.Acknowledged)</div>
+                <small>未确认质量报警</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <div class="fs-3 fw-bold">@(SpcAlarms.Count + QualityAlarms.Count)</div>
+                <small>今日总报警</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <span class="badge bg-@(IsConnected ? "success" : "secondary") fs-6">@(IsConnected ? "实时监控" : "离线")</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- SPC Alarms -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between">
+        <span><strong>SPC 报警记录</strong></span>
+        @if (SpcAlarms.Any())
+        {
+            <button class="btn btn-sm btn-outline-secondary" @onclick="AcknowledgeAllSpc">全部确认</button>
+        }
+    </div>
+    <div class="card-body p-0">
+        @if (SpcAlarms.Any())
+        {
+            <table class="table table-sm table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>时间</th>
+                        <th>机台</th>
+                        <th>参数</th>
+                        <th>描述</th>
+                        <th>状态</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var alarm in SpcAlarms.Take(50))
+                    {
+                        <tr class="@(alarm.Acknowledged ? "" : "table-warning")">
+                            <td class="small">@alarm.DetectedAt.ToString("HH:mm:ss")</td>
+                            <td><a href="machine/@alarm.MachineId">@alarm.MachineId</a></td>
+                            <td>@alarm.ParameterName</td>
+                            <td class="small">@alarm.Description</td>
+                            <td>
+                                <span class="badge bg-@(alarm.Acknowledged ? "secondary" : "warning")">
+                                    @(alarm.Acknowledged ? "已确认" : "未确认")
+                                </span>
+                            </td>
+                            <td>
+                                @if (!alarm.Acknowledged)
+                                {
+                                    <button class="btn btn-xs btn-outline-secondary btn-sm py-0 px-1" @onclick="() => alarm.Acknowledged = true">确认</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <div class="text-center text-muted p-3">暂无SPC报警</div>
+        }
+    </div>
+</div>
+
+<!-- Quality Alarms -->
+<div class="card">
+    <div class="card-header d-flex justify-content-between">
+        <span><strong>质量报警记录 (废品/可疑)</strong></span>
+        @if (QualityAlarms.Any())
+        {
+            <button class="btn btn-sm btn-outline-secondary" @onclick="AcknowledgeAllQuality">全部确认</button>
+        }
+    </div>
+    <div class="card-body p-0">
+        @if (QualityAlarms.Any())
+        {
+            <table class="table table-sm table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>时间</th>
+                        <th>机台</th>
+                        <th>模次</th>
+                        <th>质量</th>
+                        <th>分拣仓</th>
+                        <th>不良原因</th>
+                        <th>状态</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var alarm in QualityAlarms.Take(50))
+                    {
+                        <tr class="@(alarm.Acknowledged ? "" : (alarm.Quality == "Scrap" ? "table-danger" : "table-warning"))">
+                            <td class="small">@alarm.Time.ToString("HH:mm:ss")</td>
+                            <td><a href="machine/@alarm.MachineId">@alarm.MachineId</a></td>
+                            <td>@alarm.CycleNumber</td>
+                            <td>
+                                <span class="badge bg-@(alarm.Quality == "Scrap" ? "danger" : "warning")">
+                                    @(alarm.Quality == "Scrap" ? "废品" : "可疑")
+                                </span>
+                            </td>
+                            <td>@alarm.SortingBin 号仓</td>
+                            <td class="small text-muted">@alarm.Reason</td>
+                            <td>
+                                <span class="badge bg-@(alarm.Acknowledged ? "secondary" : "danger")">
+                                    @(alarm.Acknowledged ? "已确认" : "未确认")
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <div class="text-center text-muted p-3">暂无质量报警</div>
+        }
+    </div>
+</div>
+
+@code {
+    private class SpcAlarmVm
+    {
+        public DateTimeOffset DetectedAt { get; set; }
+        public string MachineId { get; set; } = "";
+        public string ParameterName { get; set; } = "";
+        public string Description { get; set; } = "";
+        public bool Acknowledged { get; set; }
+    }
+
+    private class QualityAlarmVm
+    {
+        public DateTimeOffset Time { get; set; }
+        public string MachineId { get; set; } = "";
+        public int CycleNumber { get; set; }
+        public string Quality { get; set; } = "";
+        public int SortingBin { get; set; }
+        public string Reason { get; set; } = "";
+        public bool Acknowledged { get; set; }
+    }
+
+    private List<SpcAlarmVm> SpcAlarms = new();
+    private List<QualityAlarmVm> QualityAlarms = new();
+    private HubConnection? _hubConnection;
+    private bool IsConnected => _hubConnection?.State == HubConnectionState.Connected;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(NavManager.ToAbsoluteUri("/machinehub"))
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<SpcAlarmDto>("OnSpcAlarm", alarm =>
+        {
+            SpcAlarms.Insert(0, new SpcAlarmVm
+            {
+                DetectedAt = alarm.DetectedAt,
+                MachineId = alarm.MachineId,
+                ParameterName = alarm.ParameterName,
+                Description = alarm.Description,
+                Acknowledged = false
+            });
+            if (SpcAlarms.Count > 200) SpcAlarms.RemoveAt(200);
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<CycleDto>("OnCycleCompleted", cycle =>
+        {
+            if (cycle.QualityResult != "Good")
+            {
+                QualityAlarms.Insert(0, new QualityAlarmVm
+                {
+                    Time = cycle.CycleStartTime,
+                    MachineId = cycle.MachineId,
+                    CycleNumber = cycle.CycleNumber,
+                    Quality = cycle.QualityResult,
+                    SortingBin = cycle.SortingBin,
+                    Reason = string.Join(", ", cycle.Violations.Take(2)),
+                    Acknowledged = false
+                });
+                if (QualityAlarms.Count > 200) QualityAlarms.RemoveAt(200);
+                InvokeAsync(StateHasChanged);
+            }
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            await _hubConnection.SendAsync("SubscribeToPlantOverview");
+        }
+        catch { }
+    }
+
+    private void AcknowledgeAllSpc()
+    {
+        foreach (var a in SpcAlarms) a.Acknowledged = true;
+    }
+
+    private void AcknowledgeAllQuality()
+    {
+        foreach (var a in QualityAlarms) a.Acknowledged = true;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection != null) await _hubConnection.DisposeAsync();
+    }
+}

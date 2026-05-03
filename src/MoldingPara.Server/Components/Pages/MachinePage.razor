@@ -1,0 +1,332 @@
+@page "/machine/{MachineId}"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.SignalR.Client
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@inject MachineRegistry Registry
+@inject CycleStore CycleStore
+@inject NavigationManager NavManager
+@implements IAsyncDisposable
+
+<PageTitle>@MachineId - 机台详情</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <a href="/" class="btn btn-sm btn-outline-secondary me-2">← 返回总览</a>
+        <h4 class="d-inline">@MachineId 机台监控</h4>
+    </div>
+    <div>
+        <span class="badge bg-@(MachineStatus?.Status == "Running" ? "success" : "secondary") me-2">
+            @(TranslateStatus(MachineStatus?.Status ?? "Unknown"))
+        </span>
+        <span class="badge bg-info">良品率: @(MachineStatus?.GoodRatePct.ToString("F1") ?? "0")%</span>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-2">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold text-primary">@(MachineStatus?.TotalShotsToday ?? 0)</div>
+                <small class="text-muted">今日模次</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-2">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold text-success">@(MachineStatus?.GoodShotsToday ?? 0)</div>
+                <small class="text-muted">良品数</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-2">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold">@(MachineStatus?.CurrentCycleTimeS.ToString("F1") ?? "0")s</div>
+                <small class="text-muted">循环时间</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-2">
+        <div class="card text-center">
+            <div class="card-body py-2">
+                <div class="fs-4 fw-bold text-warning">@(MachineStatus?.ActiveAlarmCount ?? 0)</div>
+                <small class="text-muted">活跃报警</small>
+            </div>
+        </div>
+    </div>
+    @if (LatestCycle != null)
+    {
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-5 fw-bold">@LatestCycle.InjectionPressureBar.ToString("F0")</div>
+                    <small class="text-muted">注射压力(bar)</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-2">
+            <div class="card text-center">
+                <div class="card-body py-2">
+                    <div class="fs-5 fw-bold">@LatestCycle.CushionMm.ToString("F2")</div>
+                    <small class="text-muted">残量(mm)</small>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+<div class="row g-3">
+    <!-- Live Cavity Pressure Curve -->
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>型腔压力曲线 (最新循环)</span>
+                @if (LatestCyclePressure.Length > 0)
+                {
+                    <small class="text-muted">
+                        峰值: @LatestCyclePressure.Max().ToString("F0") bar &nbsp;|&nbsp;
+                        样本: @LatestCyclePressure.Length pt
+                    </small>
+                }
+            </div>
+            <div class="card-body p-2">
+                @if (LatestCyclePressure.Length > 2)
+                {
+                    @((MarkupString)BuildPressureSvg(LatestCyclePressure, "#f8f9fa", "#0d6efd", "#dc3545", "#6c757d", 550, 210))
+                    <div class="small text-muted mt-1">型腔1 压力-时间曲线 &nbsp;|&nbsp; 每模次更新一次</div>
+                }
+                else
+                {
+                    <div class="d-flex align-items-center justify-content-center text-muted" style="height:200px; background:#f8f9fa; border-radius:4px;">
+                        <div class="text-center">
+                            <div class="mb-1">⏳ 等待压力数据...</div>
+                            <small>每个模次结束后更新</small>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <!-- Recent Cycles Table -->
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">最近循环记录</div>
+            <div class="card-body p-0">
+                <table class="table table-sm table-hover mb-0">
+                    <thead>
+                        <tr>
+                            <th>模次</th>
+                            <th>循环时间</th>
+                            <th>注射压力</th>
+                            <th>残量</th>
+                            <th>质量</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var cycle in RecentCycles.Take(15))
+                        {
+                            <tr class="@(GetRowClass(cycle.QualityResult))">
+                                <td>@cycle.CycleNumber</td>
+                                <td>@cycle.CycleTimeSeconds.ToString("F1")s</td>
+                                <td>@cycle.InjectionPressureBar.ToString("F0")</td>
+                                <td>@cycle.CushionMm.ToString("F2")</td>
+                                <td>
+                                    <span class="badge bg-@(GetQualityBadgeColor(cycle.QualityResult))">
+                                        @TranslateQuality(cycle.QualityResult)
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+@if (LatestCycle != null && LatestCycle.CavityFeatures.Any())
+{
+    <div class="row g-3 mt-1">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">型腔压力特征值</div>
+                <div class="card-body">
+                    <table class="table table-sm">
+                        <thead>
+                            <tr>
+                                <th>型腔</th>
+                                <th>峰值压力(bar)</th>
+                                <th>达峰时间(ms)</th>
+                                <th>填充时间(ms)</th>
+                                <th>曲线面积</th>
+                                <th>浇口冻结时间(ms)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var cavity in LatestCycle.CavityFeatures)
+                            {
+                                <tr>
+                                    <td><strong>型腔 @cavity.CavityNumber</strong></td>
+                                    <td>@cavity.PeakPressureBar.ToString("F1")</td>
+                                    <td>@cavity.TimeToPeakMs.ToString("F0")</td>
+                                    <td>@cavity.FillTimeMs.ToString("F0")</td>
+                                    <td>@cavity.AreaUnderCurveBarMs.ToString("F0")</td>
+                                    <td>@cavity.GateFreezingTimeMs.ToString("F0")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string MachineId { get; set; } = string.Empty;
+
+    private MachineStatusDto? MachineStatus;
+    private List<CycleDto> RecentCycles = new();
+    private CycleDto? LatestCycle;
+    private float[] LatestCyclePressure = Array.Empty<float>(); // full pressure curve from last cycle
+    private HubConnection? _hubConnection;
+
+    protected override async Task OnInitializedAsync()
+    {
+        MachineStatus = Registry.GetMachine(MachineId);
+        RecentCycles = CycleStore.GetRecentCycles(MachineId, 50);
+        LatestCycle = RecentCycles.FirstOrDefault();
+
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(NavManager.ToAbsoluteUri("/machinehub"))
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<CycleDto>("OnCycleCompleted", cycle =>
+        {
+            if (cycle.MachineId != MachineId) return;
+            RecentCycles.Insert(0, cycle);
+            if (RecentCycles.Count > 100) RecentCycles.RemoveAt(100);
+            LatestCycle = cycle;
+            MachineStatus = Registry.GetMachine(MachineId);
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<MachineStatusDto>("OnMachineStatusChanged", status =>
+        {
+            if (status.MachineId != MachineId) return;
+            MachineStatus = status;
+            InvokeAsync(StateHasChanged);
+        });
+
+        _hubConnection.On<string, float[], DateTimeOffset>("OnCavityPressureLive", (machineId, pressures, timestamp) =>
+        {
+            if (machineId != MachineId) return;
+            LatestCyclePressure = pressures; // full curve for cavity 1, updated each cycle
+            InvokeAsync(StateHasChanged);
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            await _hubConnection.SendAsync("SubscribeToMachine", MachineId);
+            await _hubConnection.SendAsync("SubscribeToLivePressure", MachineId);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SignalR connection failed: {ex.Message}");
+        }
+    }
+
+    private static string BuildPressureSvg(float[] curve, string bg, string lineColor, string peakColor, string textColor, int width, int height)
+    {
+        float maxP = curve.Max();
+        if (maxP < 1) maxP = 1;
+        int n = curve.Length;
+        int leftMargin = 35, bottomMargin = 25;
+        int chartW = width - leftMargin, chartH = height - bottomMargin - 10;
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"<svg width=\"100%\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" style=\"background:{bg};border-radius:4px;display:block;\">");
+
+        // Grid lines + Y labels
+        for (int gi = 0; gi <= 4; gi++)
+        {
+            float gy = 10f + gi * chartH / 4f;
+            float gv = maxP * (1f - gi / 4f);
+            sb.Append($"<line x1=\"{leftMargin}\" y1=\"{gy:F0}\" x2=\"{width}\" y2=\"{gy:F0}\" stroke=\"#dee2e6\" stroke-width=\"1\"/>");
+            sb.Append($"<text x=\"2\" y=\"{gy + 4:F0}\" font-size=\"9\" fill=\"{textColor}\">{gv:F0}</text>");
+        }
+
+        // Phase labels
+        sb.Append($"<text x=\"{leftMargin + chartW / 8}\" y=\"{height - 5}\" font-size=\"9\" fill=\"#adb5bd\">填充</text>");
+        sb.Append($"<text x=\"{leftMargin + chartW / 2 - 10}\" y=\"{height - 5}\" font-size=\"9\" fill=\"#adb5bd\">保压</text>");
+        sb.Append($"<text x=\"{leftMargin + chartW * 3 / 4 + 10}\" y=\"{height - 5}\" font-size=\"9\" fill=\"#adb5bd\">冷却</text>");
+
+        // Polyline points
+        var pts = new System.Text.StringBuilder();
+        for (int i = 0; i < n; i++)
+        {
+            float x = leftMargin + i * (float)chartW / (n - 1);
+            float y = 10f + chartH - (curve[i] / maxP) * chartH;
+            pts.Append($"{x:F1},{y:F1} ");
+        }
+
+        // Fill polygon
+        sb.Append($"<polygon points=\"{leftMargin},{10 + chartH} {pts} {leftMargin + chartW},{10 + chartH}\" fill=\"{lineColor}\" fill-opacity=\"0.08\"/>");
+        // Curve
+        sb.Append($"<polyline points=\"{pts}\" fill=\"none\" stroke=\"{lineColor}\" stroke-width=\"2\"/>");
+
+        // Peak annotation
+        int peakIdx = 0;
+        for (int i = 1; i < n; i++) if (curve[i] > curve[peakIdx]) peakIdx = i;
+        float px = leftMargin + peakIdx * (float)chartW / (n - 1);
+        float py = 10f + chartH - (curve[peakIdx] / maxP) * chartH;
+        sb.Append($"<circle cx=\"{px:F1}\" cy=\"{py:F1}\" r=\"4\" fill=\"{peakColor}\"/>");
+        sb.Append($"<text x=\"{px + 6:F1}\" y=\"{py - 3:F1}\" font-size=\"10\" fill=\"{peakColor}\" font-weight=\"bold\">{maxP:F0}bar</text>");
+
+        sb.Append("</svg>");
+        return sb.ToString();
+    }
+
+    private static string GetRowClass(string quality) => quality switch
+    {
+        "Scrap" => "table-danger",
+        "Suspect" => "table-warning",
+        _ => ""
+    };
+
+    private static string GetQualityBadgeColor(string quality) => quality switch
+    {
+        "Good" => "success",
+        "Suspect" => "warning",
+        "Scrap" => "danger",
+        _ => "secondary"
+    };
+
+    private static string TranslateQuality(string q) => q switch
+    {
+        "Good" => "良品",
+        "Suspect" => "可疑",
+        "Scrap" => "废品",
+        _ => q
+    };
+
+    private static string TranslateStatus(string s) => s switch
+    {
+        "Running" => "运行中",
+        "Idle" => "空闲",
+        "Fault" => "故障",
+        "Offline" => "离线",
+        _ => s
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection != null)
+            await _hubConnection.DisposeAsync();
+    }
+}

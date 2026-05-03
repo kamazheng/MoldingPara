@@ -1,0 +1,84 @@
+@page "/machines"
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@inject MachineRegistry Registry
+
+<PageTitle>注塑机列表</PageTitle>
+<h4>注塑机列表</h4>
+
+<div class="mb-3">
+    <input @bind="SearchText" @bind:event="oninput" class="form-control" placeholder="搜索机台ID或名称..." style="max-width:300px" />
+</div>
+
+<table class="table table-striped table-hover">
+    <thead>
+        <tr>
+            <th>机台ID</th>
+            <th>名称</th>
+            <th>区域</th>
+            <th>状态</th>
+            <th>今日模次</th>
+            <th>良品率</th>
+            <th>循环时间</th>
+            <th>报警数</th>
+            <th>最后更新</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var machine in FilteredMachines)
+        {
+            <tr>
+                <td><strong>@machine.MachineId</strong></td>
+                <td>@machine.MachineName</td>
+                <td>@machine.PlantArea</td>
+                <td>
+                    <span class="badge bg-@GetStatusColor(machine.Status)">
+                        @TranslateStatus(machine.Status)
+                    </span>
+                </td>
+                <td>@machine.TotalShotsToday</td>
+                <td>
+                    <span class="@(machine.GoodRatePct >= 95 ? "text-success" : machine.GoodRatePct >= 90 ? "text-warning" : "text-danger") fw-bold">
+                        @machine.GoodRatePct.ToString("F1")%
+                    </span>
+                </td>
+                <td>@machine.CurrentCycleTimeS.ToString("F1")s</td>
+                <td>
+                    @if (machine.ActiveAlarmCount > 0)
+                    {
+                        <span class="badge bg-danger">@machine.ActiveAlarmCount</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">0</span>
+                    }
+                </td>
+                <td class="text-muted small">@machine.LastCycleTime.ToString("HH:mm:ss")</td>
+                <td><a href="machine/@machine.MachineId" class="btn btn-sm btn-outline-primary">详情</a></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    private string SearchText = string.Empty;
+    private List<MachineStatusDto> AllMachines => Registry.GetAll().OrderBy(m => m.MachineId).ToList();
+    private IEnumerable<MachineStatusDto> FilteredMachines => string.IsNullOrWhiteSpace(SearchText)
+        ? AllMachines
+        : AllMachines.Where(m => m.MachineId.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+                                  (m.MachineName?.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ?? false));
+
+    private static string GetStatusColor(string status) => status switch
+    {
+        "Running" => "success",
+        "Fault" => "danger",
+        "Warning" => "warning",
+        "Idle" => "secondary",
+        _ => "light"
+    };
+    private static string TranslateStatus(string s) => s switch
+    {
+        "Running" => "运行中", "Idle" => "空闲", "Fault" => "故障", "Offline" => "离线", _ => s
+    };
+}

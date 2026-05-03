@@ -1,0 +1,52 @@
+<div class="sidebar">
+    <div class="top-row ps-3 navbar navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="">MoldingPara</a>
+        </div>
+    </div>
+
+    <input type="checkbox" title="Navigation menu" class="navbar-toggler" />
+
+    <div class="nav-scrollable" onclick="document.querySelector('.navbar-toggler').click()">
+        <nav class="flex-column">
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
+                    <span class="bi bi-house-door-fill" aria-hidden="true"></span> 工厂总览
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="machines">
+                    <span class="bi bi-gear-fill" aria-hidden="true"></span> 注塑机列表
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="quality">
+                    <span class="bi bi-check-circle-fill" aria-hidden="true"></span> 质量监控
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="spc">
+                    <span class="bi bi-graph-up" aria-hidden="true"></span> SPC统计
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="scatter">
+                    <span class="bi bi-diagram-3-fill" aria-hidden="true"></span> 过程窗口散布
+                </NavLink>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="alarms">
+                    <span class="bi bi-exclamation-triangle-fill" aria-hidden="true"></span> 报警管理
+                </NavLink>
+            </div>
+            <div class="nav-item px-3 mt-2" style="border-top: 1px solid #444; padding-top: 8px;">
+                <span class="nav-link text-muted small">操作员面板</span>
+            </div>
+            <div class="nav-item px-3">
+                <NavLink class="nav-link" href="operator/IMM-001">
+                    <span class="bi bi-display" aria-hidden="true"></span> IMM-001 操作台
+                </NavLink>
+            </div>
+        </nav>
+    </div>
+</div>

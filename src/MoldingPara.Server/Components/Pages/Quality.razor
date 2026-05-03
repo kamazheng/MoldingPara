@@ -1,0 +1,131 @@
+@page "/quality"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.SignalR.Client
+@using MoldingPara.Server.Services
+@using MoldingPara.Shared.DTOs
+@inject CycleStore CycleStore
+@inject NavigationManager NavManager
+@implements IAsyncDisposable
+
+<PageTitle>质量监控 - 分拣记录</PageTitle>
+<h4>质量监控 & 自动分拣</h4>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body">
+                <div class="fs-3 fw-bold text-success">@GoodCount</div>
+                <small>良品</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body">
+                <div class="fs-3 fw-bold text-warning">@SuspectCount</div>
+                <small>可疑品</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body">
+                <div class="fs-3 fw-bold text-danger">@ScrapCount</div>
+                <small>废品</small>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3">
+        <div class="card text-center">
+            <div class="card-body">
+                <div class="fs-3 fw-bold">@(RecentCycles.Any() ? ((double)GoodCount/RecentCycles.Count*100).ToString("F1") : "0")%</div>
+                <small>良品率</small>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between">
+        <span>实时分拣记录</span>
+        <span class="badge bg-@(IsConnected ? "success" : "secondary")">@(IsConnected ? "实时" : "离线")</span>
+    </div>
+    <div class="card-body p-0">
+        <table class="table table-sm table-hover mb-0">
+            <thead>
+                <tr>
+                    <th>机台</th>
+                    <th>模次</th>
+                    <th>时间</th>
+                    <th>循环时间</th>
+                    <th>注射压力</th>
+                    <th>残量</th>
+                    <th>质量</th>
+                    <th>分拣仓</th>
+                    <th>不良原因</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var cycle in RecentCycles.Take(50))
+                {
+                    <tr class="@GetRowClass(cycle.QualityResult)">
+                        <td><a href="machine/@cycle.MachineId">@cycle.MachineId</a></td>
+                        <td>@cycle.CycleNumber</td>
+                        <td class="text-muted small">@cycle.CycleStartTime.ToString("HH:mm:ss")</td>
+                        <td>@cycle.CycleTimeSeconds.ToString("F1")s</td>
+                        <td>@cycle.InjectionPressureBar.ToString("F0")</td>
+                        <td>@cycle.CushionMm.ToString("F2")</td>
+                        <td><span class="badge bg-@GetQualityColor(cycle.QualityResult)">@TranslateQuality(cycle.QualityResult)</span></td>
+                        <td>@GetBinName(cycle.SortingBin)</td>
+                        <td class="small text-muted">@string.Join(", ", cycle.Violations.Take(1))</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private List<CycleDto> RecentCycles = new();
+    private HubConnection? _hubConnection;
+    private bool IsConnected => _hubConnection?.State == HubConnectionState.Connected;
+
+    private int GoodCount => RecentCycles.Count(c => c.QualityResult == "Good");
+    private int SuspectCount => RecentCycles.Count(c => c.QualityResult == "Suspect");
+    private int ScrapCount => RecentCycles.Count(c => c.QualityResult == "Scrap");
+
+    protected override async Task OnInitializedAsync()
+    {
+        RecentCycles = CycleStore.GetAllRecentCycles(20);
+
+        _hubConnection = new HubConnectionBuilder()
+            .WithUrl(NavManager.ToAbsoluteUri("/machinehub"))
+            .WithAutomaticReconnect()
+            .Build();
+
+        _hubConnection.On<CycleDto>("OnCycleCompleted", cycle =>
+        {
+            RecentCycles.Insert(0, cycle);
+            if (RecentCycles.Count > 200) RecentCycles.RemoveAt(200);
+            InvokeAsync(StateHasChanged);
+        });
+
+        try
+        {
+            await _hubConnection.StartAsync();
+            await _hubConnection.SendAsync("SubscribeToPlantOverview");
+        }
+        catch { }
+    }
+
+    private static string GetRowClass(string q) => q switch { "Scrap" => "table-danger", "Suspect" => "table-warning", _ => "" };
+    private static string GetQualityColor(string q) => q switch { "Good" => "success", "Suspect" => "warning", "Scrap" => "danger", _ => "secondary" };
+    private static string TranslateQuality(string q) => q switch { "Good" => "良品", "Suspect" => "可疑", "Scrap" => "废品", _ => q };
+    private static string GetBinName(int bin) => bin switch { 1 => "1号仓(良品)", 2 => "2号仓(废品)", 3 => "3号仓(可疑)", _ => $"{bin}号仓" };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection != null)
+            await _hubConnection.DisposeAsync();
+    }
+}
